@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Audio player BPM</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><meta name="theme-color" content="#14213d">
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;background:#10141c;color:#e8ebf0;padding-bottom:330px}
+header{padding:10px 12px;background:#14213d}h1{margin:0 0 6px;font-size:18px}
+button,select,input{font:inherit;background:#22304f;color:#fff;border:1px solid #3a4b73;border-radius:8px;padding:7px 10px;cursor:pointer}
+button.pri{background:#e08a00;border-color:#e08a00;color:#111}
+.bar{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.bar input[type=search]{flex:1;min-width:140px}
+ul{list-style:none;margin:0;padding:0}li{display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid #222b3d}
+li.on{background:#1d2942}.t{flex:1;min-width:0;cursor:pointer;overflow-wrap:anywhere}.m{color:#9aa6bd;font-size:13px;white-space:nowrap;text-align:right}
+li button{padding:4px 8px}#msg{color:#ffc766;min-height:20px;padding:4px 12px}
+footer{position:fixed;bottom:0;left:0;right:0;background:#14213d;padding:8px 12px;border-top:2px solid #e08a00}
+canvas{width:100%;height:150px;display:block;background:#0b0f16;border-radius:6px;cursor:pointer}
+audio{width:100%;height:40px;margin-top:6px}.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+[hidden]{display:none!important}
+@media(max-height:760px){canvas{height:100px}body{padding-bottom:280px}}
+</style></head><body>
+<header><h1>Audio player z analizą BPM <small style="font-weight:400;opacity:.6">v1.0.0</small></h1>
+<div class="bar"><button class="pri" id="add">+ Dodaj pliki</button><input type="file" id="files" multiple accept="audio/*,.flac,.mp3,.m4a,.wav,.ogg" hidden>
+<button id="anaall">Analizuj BPM (wszystkie)</button></div>
+<div class="bar"><select id="view"></select><button id="newpl">+ Playlista</button><button id="delpl" hidden>Usuń playlistę</button><input type="search" id="q" placeholder="Szukaj…"></div>
+</header>
+<div id="msg"></div><ul id="list"></ul>
+<footer>
+<div class="row"><b id="now">Nic nie gra</b><span id="bpmnow"></span></div>
+<canvas id="cv"></canvas>
+<audio id="au" controls></audio>
+<div class="row"><span><button id="prev">⏮</button> <button id="next">⏭</button></span>
+<span><button id="half" title="Wynik wyszedł 2 razy za duży">BPM ÷2</button> <button id="dbl" title="Wynik wyszedł 2 razy za mały">BPM ×2</button> <button id="re">Analizuj ponownie</button></span></div>
+</footer>
+<script id="wk" type="text/js-worker">
+const SR=22050,N=1024,H=256;
+function fft(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+for(let l=2;l<=n;l<<=1){const a=-2*Math.PI/l,wr=Math.cos(a),wi=Math.sin(a);for(let i=0;i<n;i+=l){let cr=1,ci=0;for(let k=0;k<l/2;k++){const p=i+k,q=p+l/2,vr=re[q]*cr-im[q]*ci,vi=re[q]*ci+im[q]*cr;re[q]=re[p]-vr;im[q]=im[p]-vi;re[p]+=vr;im[p]+=vi;const c=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=c}}}}
+onmessage=e=>{
+ const x=e.data,F=Math.max(0,Math.floor((x.length-N)/H)),fps=SR/H,env=new Float32Array(F),prev=new Float32Array(N/2),
+ win=Float32Array.from({length:N},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/N)),re=new Float64Array(N),im=new Float64Array(N);
+ for(let f=0;f<F;f++){for(let i=0;i<N;i++){re[i]=x[f*H+i]*win[i];im[i]=0}fft(re,im);let s=0;
+  for(let k=1;k<N/2;k++){const m=Math.log1p(10*Math.hypot(re[k],im[k]));if(m>prev[k])s+=m-prev[k];prev[k]=m}env[f]=f?s:0;
+  if(f%2000==0)postMessage({p:f/F})}
+ const o=new Float32Array(F),R=Math.round(fps*.2);let sum=0;const c=new Float64Array(F+1);for(let i=0;i<F;i++)c[i+1]=c[i]+env[i];
+ for(let i=0;i<F;i++){const a=Math.max(0,i-R),b=Math.min(F,i+R+1);o[i]=Math.max(0,env[i]-(c[b]-c[a])/(b-a));sum+=o[i]}
+ const avg=sum/(F||1),W=Math.round(fps*8),S=Math.round(fps),lo=Math.floor(fps*60/200),hi=Math.ceil(fps*60/60),L=hi-lo+1,
+ prior=Float64Array.from({length:L},(_,j)=>Math.exp(-.5*Math.pow(Math.log2(60*fps/(lo+j)/120)/.9,2)));
+ const frames=[];
+ for(let t=0;t*S<F;t++){const a=Math.max(0,Math.min(F-W,t*S+S/2-W/2|0)),b=Math.min(F,a+W);let m=0;for(let i=a;i<b;i++)m+=o[i];m/=(b-a);
+  let e0=0;for(let i=a;i<b;i++)e0+=(o[i]-m)**2;const ac=new Float64Array(2*hi+2);
+  for(let l=lo-1;l<=2*hi+1&&l<b-a;l++){let s=0;for(let i=a+l;i<b;i++)s+=(o[i]-m)*(o[i-l]-m);ac[l]=e0?s/e0*(b-a)/(b-a-l):0}
+  const v=new Float64Array(L);for(let j=0;j<L;j++){const l=lo+j;v[j]=Math.max(0,ac[l]+.5*ac[2*l])*prior[j]}
+  frames.push({ac,v,quiet:m<avg*.2||e0===0})}
+ if(F<fps*4||!frames.some(f=>!f.quiet)){postMessage({done:{bpm:0,curve:[]}});return}
+ // tempo wiodące, potem ścieżka przez okna z karą za skoki
+ const g=new Float64Array(L);frames.forEach(f=>{if(!f.quiet)for(let j=0;j<L;j++)g[j]+=f.v[j]});
+ let gj=0;for(let j=1;j<L;j++)if(g[j]>g[gj])gj=j;
+ let D=new Float64Array(L);const back=[];
+ frames.forEach((f,t)=>{const nd=new Float64Array(L),bk=new Int16Array(L);for(let j=0;j<L;j++){let best=-1e9,bi=j;
+   if(t)for(let i=0;i<L;i++){const s=D[i]-8*Math.abs(Math.log2((lo+j)/(lo+i)));if(s>best){best=s;bi=i}}else best=0;
+   const oct=Math.abs(Math.log2((lo+j)/(lo+gj)));nd[j]=best+(f.quiet?0:f.v[j])-(oct>.6?.3:0);bk[j]=bi}D=nd;back.push(bk)});
+ let j=0;for(let i=1;i<L;i++)if(D[i]>D[j])j=i;const curve=new Array(frames.length);
+ for(let t=frames.length-1;t>=0;t--){const f=frames[t];let l=lo+j;const a=f.ac;
+  for(const d of[-1,1,-1,1])if(a[l+d]>a[l])l+=d;
+  const y0=a[l-1],y1=a[l],y2=a[l+1],den=y0-2*y1+y2,dl=den<0?Math.max(-.5,Math.min(.5,.5*(y0-y2)/den)):0;
+  curve[t]=f.quiet?null:Math.round(600*fps/(l+dl))/10;j=back[t][j]}
+ const s=curve.filter(v=>v).sort((a,b)=>a-b);
+ postMessage({done:{bpm:s.length?s[s.length>>1]:0,curve}});
+};
+</script>
+<script>
+const $=i=>document.getElementById(i),au=$('au'),cv=$('cv');
+let db,tracks=[],lists=[],cur=null,shown=[],queue=[],url=null,busy=Promise.resolve();
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const st=(n,m='readonly')=>db.transaction(n,m).objectStore(n);
+const msg=t=>$('msg').textContent=t;
+const mmss=s=>isFinite(s)&&s>0?Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0'):'–:––';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function init(){const r=indexedDB.open('audio-bpm',1);r.onupgradeneeded=()=>{for(const n of['tracks','blobs','lists'])r.result.createObjectStore(n,{keyPath:'id'})};
+ db=await req(r);tracks=await req(st('tracks').getAll());lists=await req(st('lists').getAll());navigator.storage?.persist?.();views();render()}
+const save=t=>req(st('tracks','readwrite').put(t));
+function views(sel){const v=sel||$('view').value||'all';$('view').innerHTML='<option value="all">Wszystkie utwory</option><option value="fav">♥ Ulubione</option>'+lists.map(l=>`<option value="${l.id}">${esc(l.name)}</option>`).join('');$('view').value=v;$('delpl').hidden=v==='all'||v==='fav'}
+const plist=()=>lists.find(l=>l.id===$('view').value);
+function render(){const v=$('view').value,q=$('q').value.toLowerCase(),p=plist();
+ shown=(p?p.ids.map(i=>tracks.find(t=>t.id===i)).filter(Boolean):tracks.filter(t=>v!=='fav'||t.fav)).filter(t=>t.name.toLowerCase().includes(q));
+ $('list').innerHTML=shown.map(t=>`<li data-id="${t.id}" class="${cur===t?'on':''}"><button data-a="fav" title="Ulubione">${t.fav?'♥':'♡'}</button><span class="t" data-a="play">${esc(t.name)}</span><span class="m">${mmss(t.dur)}<br>${t.bpm?Math.round(t.bpm)+' BPM':t.bpm===0?'BPM ?':'– BPM'}</span><button data-a="pl" title="${p?'Usuń z playlisty':'Dodaj do playlisty'}">${p?'−':'+'}</button>${v==='all'?'<button data-a="del" title="Usuń z aplikacji">🗑</button>':''}</li>`).join('')||'<li>Brak utworów. Użyj „+ Dodaj pliki”.</li>'}
+$('list').onclick=async e=>{const a=e.target.dataset.a,li=e.target.closest('li');if(!a||!li)return;const t=tracks.find(x=>x.id===li.dataset.id);
+ if(a==='play'){queue=shown.slice();play(t)}
+ if(a==='fav'){t.fav=!t.fav;await save(t)}
+ if(a==='pl'){let p=plist();if(p)p.ids=p.ids.filter(i=>i!==t.id);else{if(!lists.length)return msg('Najpierw utwórz playlistę przyciskiem „+ Playlista”.');
+   const n=prompt('Numer playlisty:\n'+lists.map((l,i)=>(i+1)+'. '+l.name).join('\n'),'1');p=lists[n-1];if(!p)return;if(!p.ids.includes(t.id))p.ids.push(t.id);msg('Dodano do: '+p.name)}
+   await req(st('lists','readwrite').put(p))}
+ if(a==='del'){if(!confirm('Usunąć z aplikacji: '+t.name+'? Plik źródłowy na dysku zostaje.'))return;await req(st('tracks','readwrite').delete(t.id));await req(st('blobs','readwrite').delete(t.id));tracks=tracks.filter(x=>x!==t);for(const l of lists){l.ids=l.ids.filter(i=>i!==t.id);await req(st('lists','readwrite').put(l))}}
+ render()};
+$('add').onclick=()=>$('files').click();
+$('files').onchange=async e=>{const fs=[...e.target.files];let n=0;for(const f of fs){const t={id:'t'+Date.now()+Math.random().toString(36).slice(2,6),name:f.name.replace(/\.[^.]+$/,''),fav:false,added:Date.now()};
+  t.dur=await new Promise(ok=>{const a=new Audio(),u=URL.createObjectURL(f);a.preload='metadata';a.onloadedmetadata=()=>{ok(a.duration);URL.revokeObjectURL(u)};a.onerror=()=>{ok(null);URL.revokeObjectURL(u)};a.src=u});
+  if(t.dur===null){msg('Przeglądarka nie odtworzy pliku: '+f.name);continue}
+  try{await req(st('blobs','readwrite').put({id:t.id,blob:f}));await save(t)}catch(err){msg('Nie zapisano (brak miejsca?): '+f.name);break}
+  tracks.push(t);n++;render()}
+ msg('Dodano plików: '+n+' z '+fs.length);e.target.value=''};
+$('view').onchange=()=>{views($('view').value);render()};$('q').oninput=render;
+$('newpl').onclick=async()=>{const n=prompt('Nazwa playlisty:');if(!n)return;const l={id:'l'+Date.now(),name:n,ids:[]};await req(st('lists','readwrite').put(l));lists.push(l);views();render()};
+$('delpl').onclick=async()=>{const p=plist();if(!p||!confirm('Usunąć playlistę „'+p.name+'”? Utwory zostają.'))return;await req(st('lists','readwrite').delete(p.id));lists=lists.filter(l=>l!==p);views('all');render()};
+async function play(t){if(!t)return;cur=t;const b=await req(st('blobs').get(t.id));if(cur!==t)return;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b.blob);au.src=url;au.play().catch(()=>{});$('now').textContent=t.name;render();draw();
+ if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:t.name});if(!t.curve)analyze(t)}
+const step=d=>{const i=queue.findIndex(t=>t===cur);play(queue[i+d])};
+$('next').onclick=au.onended=()=>step(1);$('prev').onclick=()=>step(-1);
+if('mediaSession'in navigator){navigator.mediaSession.setActionHandler('nexttrack',()=>step(1));navigator.mediaSession.setActionHandler('previoustrack',()=>step(-1))}
+const WURL=URL.createObjectURL(new Blob([$('wk').textContent],{type:'text/javascript'}));
+async function doAnalyze(t){msg('Analizuję BPM: '+t.name+' …');
+ const b=await req(st('blobs').get(t.id));if(!b)return;
+ const ac=new OfflineAudioContext(1,1,22050),buf=await ac.decodeAudioData(await b.blob.arrayBuffer());
+ const mono=new Float32Array(buf.length);for(let c=0;c<buf.numberOfChannels;c++){const d=buf.getChannelData(c);for(let i=0;i<d.length;i++)mono[i]+=d[i]/buf.numberOfChannels}
+ const r=await new Promise((ok,no)=>{const w=new Worker(WURL);w.onmessage=e=>{if(e.data.done){ok(e.data.done);w.terminate()}else msg('Analizuję BPM: '+t.name+' '+Math.round(e.data.p*100)+'%')};w.onerror=e=>{no(e);w.terminate()};w.postMessage(mono,[mono.buffer])});
+ if(!tracks.includes(t))return;t.bpm=r.bpm;t.curve=r.curve;t.dur=buf.duration;await save(t);msg('');render();draw()}
+function analyze(t){return busy=busy.then(()=>doAnalyze(t)).catch(()=>msg('Nie udało się przeanalizować: '+t.name))}
+$('anaall').onclick=async()=>{for(const t of tracks.filter(t=>!t.curve))await analyze(t);msg('Analiza zakończona.')};
+$('re').onclick=()=>cur&&analyze(cur);
+const scale=async k=>{if(!cur?.curve)return;cur.bpm=Math.round(cur.bpm*k*10)/10;cur.curve=cur.curve.map(v=>v&&Math.round(v*k*10)/10);await save(cur);render();draw()};
+$('half').onclick=()=>scale(.5);$('dbl').onclick=()=>scale(2);
+function draw(){const r=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*r;cv.height=H*r;const g=cv.getContext('2d');g.scale(r,r);g.font='12px system-ui';g.fillStyle='#9aa6bd';
+ const c=cur?.curve,v=c?.filter(x=>x)||[];$('bpmnow').textContent='';
+ if(!v.length){g.fillText(cur?(c?'Nie wykryto rytmu.':'Wykres BPM pojawi się po analizie.'):'Wybierz utwór.',10,20);return}
+ let lo=Math.min(...v)-5,hi=Math.max(...v)+5;if(hi-lo<30){const m=(hi+lo)/2;lo=m-15;hi=m+15}
+ const d=cur.dur||c.length,X=s=>36+(W-40)*s/d,Y=b=>8+(H-28)*(hi-b)/(hi-lo);
+ g.strokeStyle='#222b3d';for(let i=0;i<=3;i++){const b=lo+(hi-lo)*i/3;g.beginPath();g.moveTo(36,Y(b));g.lineTo(W-4,Y(b));g.stroke();g.fillText(Math.round(b),6,Y(b)+4)}
+ for(let i=0;i<=4;i++){g.textAlign=i===0?'left':i===4?'right':'center';g.fillText(mmss(d*i/4)==='–:––'?'0:00':mmss(d*i/4),X(d*i/4),H-4)}g.textAlign='left';
+ g.strokeStyle='#e08a00';g.lineWidth=2;g.beginPath();let pen=false;c.forEach((b,i)=>{if(!b){pen=false;return}const x=X(Math.min(d,i+.5));pen?g.lineTo(x,Y(b)):g.moveTo(x,Y(b));pen=true});g.stroke();
+ const t=au.currentTime||0,now=c[Math.min(c.length-1,Math.floor(t))];g.strokeStyle='#fff';g.lineWidth=1;g.beginPath();g.moveTo(X(t),8);g.lineTo(X(t),H-20);g.stroke();
+ $('bpmnow').textContent=(now?'teraz '+Math.round(now)+' · ':'')+'średnio (mediana) '+Math.round(cur.bpm)+' BPM'}
+au.ontimeupdate=draw;addEventListener('resize',draw);
+cv.onclick=e=>{if(!cur)return;const x=e.offsetX;au.currentTime=Math.max(0,Math.min(1,(x-36)/(cv.clientWidth-40)))*au.duration};
+if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js');
+init().catch(()=>msg('Przeglądarka nie pozwala zapisać danych (np. tryb prywatny).'));
+</script></body></html>
